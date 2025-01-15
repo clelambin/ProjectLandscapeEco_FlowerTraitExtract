@@ -47,22 +47,26 @@ def point_include(point_list, min_bbox):
     rot_mat  = cv2.getRotationMatrix2D((0,0) , -min_bbox[2], 1)
     # - compute center of min bounding box after rotation
     #   (exclude last parameter of rot_mat: center of image after rotation)
-    bbox_cog = rot_mat[:,-2] * np.array(min_bbox[0])
+    bbox_cog = rot_mat[:,0:-1].dot(np.array(min_bbox[0]))
     # loop through points and compute proximity between point and center of bounding box after rotation
     for point_coord in point_list: 
         # compute point coordinate after rotation
-        point_rot = rot_mat[:, -2] * np.array(point_coord)
+        point_rot = rot_mat[:, 0:-1].dot(np.array(point_coord))
         # calculate proximity between point and center of bounding box
         dist_x = abs(bbox_cog[0] - point_rot[0]) * 2
         dist_y = abs(bbox_cog[1] - point_rot[1]) * 2
         bool_list.append((dist_x < min_bbox[1][0]) and (dist_y < min_bbox[1][1]))
         
-        ## debug
-        #print(f"Processing point (point_include): {point_coord}")
-        #print(f"Point after rotation: {point_rot}")
-        #print(f"dist_x: {dist_x}")
-        #print(f"dist_y: {dist_y}")
-        #print(f"Matching contour: {(dist_x < min_bbox[1][0]) and (dist_y < min_bbox[1][1])}")
+        # debug
+        print(f"Processing point (point_include): {point_coord}")
+        print("Rotation matrix:")
+        print(rot_mat)
+        print(f"Point after rotation: {point_rot}")
+        print(f"Center of contour before rotation {np.array(min_bbox[0])}")
+        print(f"Center of contour after rotation {bbox_cog}")
+        print(f"dist_x: {dist_x}")
+        print(f"dist_y: {dist_y}")
+        print(f"Matching contour: {(dist_x < min_bbox[1][0]) and (dist_y < min_bbox[1][1])}")
             
     return(bool_list)
     
