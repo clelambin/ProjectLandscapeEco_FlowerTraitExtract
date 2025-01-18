@@ -18,7 +18,7 @@ import matplotlib.pyplot as plt        # Plot display
 import random as rng                   # For random color drawing
 
 ## Debugging function
-# Function to display image from a numpy array
+# display_img: function to display image from a numpy array
 # (cmap used here to display grayscale picture = "grey")
 def display_img(img, title="", cmap=None, ref_img=(), fig_size=(), axis="off"):
     # If figure size specified, add to setting
@@ -36,6 +36,25 @@ def display_img(img, title="", cmap=None, ref_img=(), fig_size=(), axis="off"):
     plt.axis(axis)
     plt.show()
 
+# draw_contour: draw the given contour on the image
+def draw_contour(img, contour_list, bbox=False, white_bgd=False, line_thick=5):
+    # create destination image
+    # if requested white background, create an empty image of dimension of img
+    if white_bgd:
+        img_draw = 255 - np.zeros((img.shape[0], img.shape[1], 3), dtype=np.uint8)
+    else:
+        img_draw = img.copy()
+    # loop through contour, draw each on the image with a random color
+    for contour in contour_list:
+        # if working on bounding box, extract the corresponding points
+        if bbox:
+            contour = np.intp(cv2.boxPoints(contour))
+        # draw contour
+        color = (rng.randint(0,255), rng.randint(0,255), rng.randint(0,255))
+        cv2.drawContours(img_draw, [contour], 0, color, line_thick, cv2.LINE_8)
+    #display_img(255-img_draw, title="Negative of retained contour", fig_size=(10, 10))
+    # return image with drawn contour
+    return(img_draw)
 
 ## Functions
 # point_include: check if point in rotating rectangle after rotation
@@ -57,16 +76,16 @@ def point_include(point_list, min_bbox):
         dist_y = abs(bbox_cog[1] - point_rot[1]) * 2
         bool_list.append((dist_x < min_bbox[1][0]) and (dist_y < min_bbox[1][1]))
         
-        # debug
-        print(f"Processing point (point_include): {point_coord}")
-        print("Rotation matrix:")
-        print(rot_mat)
-        print(f"Point after rotation: {point_rot}")
-        print(f"Center of contour before rotation {np.array(min_bbox[0])}")
-        print(f"Center of contour after rotation {bbox_cog}")
-        print(f"dist_x: {dist_x}")
-        print(f"dist_y: {dist_y}")
-        print(f"Matching contour: {(dist_x < min_bbox[1][0]) and (dist_y < min_bbox[1][1])}")
+        ## debug
+        #print(f"Processing point (point_include): {point_coord}")
+        #print("Rotation matrix:")
+        #print(rot_mat)
+        #print(f"Point after rotation: {point_rot}")
+        #print(f"Center of contour before rotation {np.array(min_bbox[0])}")
+        #print(f"Center of contour after rotation {bbox_cog}")
+        #print(f"dist_x: {dist_x}")
+        #print(f"dist_y: {dist_y}")
+        #print(f"Matching contour: {(dist_x < min_bbox[1][0]) and (dist_y < min_bbox[1][1])}")
             
     return(bool_list)
     
@@ -161,6 +180,26 @@ def img_prep(img, close_size, blur_size):
     img = cv2.Canny(img, 255, 255, apertureSize=5, L2gradient=False)
     return(img)
 
+# param_scale: apply scaling to parameters defined as relative dimension
+def param_scale(img, param):
+    # compute image dimention (for scaling)
+    height, width = img.shape[0:2]
+    area  = height * width
+    # invert width and height for scaling since coordinate are indicated in (x, y)
+    scale = np.array([width, height])
+    # check range of feature_list for each point
+    for (index, feature) in enumerate(param["feature_list"]):
+        # if all coordinates below one, coordinates relative to image size, apply scaling
+        if max(feature) < 1:
+            param["feature_list"][index] = np.array(feature) * scale
+    # check contour_area min and max
+    if param["contour_area_min"] < 1:
+        param["contour_area_min"] = param["contour_area_min"] * area
+    if param["contour_area_max"] < 1:
+        param["contour_area_max"] = param["contour_area_max"] * area
+    # output updated parameter dictionary
+    return(param)
+
 # img_dilate: apply dilation to image (after Canny), used to connect edges together
 def img_dilate(img, size):
     # Apply dilation
@@ -173,29 +212,67 @@ def img_contour(img):
     contour, hierarchy = cv2.findContours(img, cv2.RETR_TREE, cv2.CHAIN_APPROX_SIMPLE)
     return(contour)
 
+# img_orient: orient the image so that longest edge along the direction (x or y axis)
+def img_orient(img, axis="x", direction="clockwise"):
+    # check direction by comparing height (shape[0]) to width (shape[1])
+    # (if shape[0] - shape[1] > 0, image oriented along y axis)
+    # define coefficient to apply to shape
+    coef = {"x": (-1, 1), "y": (1, -1)}
+    # compare shape
+    img_orient = img.shape[0] * coef[axis][0] + img.shape[1] * coef[axis][1]
+    # if the orientation is negative, should rotate the image
+    if img_orient < 0:
+        # define dictionary for the direction of rotation
+        direct = {"clockwise":"ROTATE_90_CLOCKWISE",
+                  "anticlock":"ROTATE_90_COUNTERCLOCKWISE"}
+        img = cv2.rotate(img, getattr(cv2, direct[direction]))
+    return(img)
+
 # feature_extract: return list of clipped images (one per feature)
 def feature_extract(img, param, debug=False):
     # initialise clipped image list
     img_clip_list = []
+    # rotate the image if orientation parameter specified
+    if "orient_in" in param:
+        img = img_orient(img, param["orient_in"])
+    else:
+        # inform the user
+        print("The parameter list does not contain any \"orient_in\" value, skipping image orientation")
+    # scale parameters (after image orientation for correct image shape)
+    param = param_scale(img, param)
+    
     # prepare image for edge extraction
     img_pre = img_prep(img, param["close_size"], param["blur_size"])
+    if debug:
+        display_img(255-img_pre, title="Negative of prepared image before dilation", fig_size=(10, 10), cmap="grey")
     img_pre = img_dilate(img_pre, param["dilate_size"])
+    
     # extract contour list
     contour_list = img_contour(img_pre)
     if debug:
         print(f"Number of initial contour: {len(contour_list)}")
-        display_img(img_pre, title="Prepared image for contour extraction", fig_size=(10, 10), cmap="grey")
+        display_img(255-img_pre, title="Negative of prepared image", fig_size=(10, 10), cmap="grey")
     # filter relevant contour
     contour_list = contour_filter(contour_list, param["contour_area_min"], param["contour_area_max"])
-    if debug: print(f"Number of contour kept: {len(contour_list)}")
+    if debug:
+        print(f"Number of contour kept: {len(contour_list)}")
+        img_cont = draw_contour(img, contour_list)
+        display_img(img_cont, title="Image with kept contour", fig_size=(10, 10))
     # check which contour match which points
     pt_bbox_list = contour_include(contour_list, param["feature_list"])
+    
     # for each point, select the bonding box with biggest area and apply clipping
-    for pt_bbox in pt_bbox_list:
+    for (pt_index, pt_bbox) in enumerate(pt_bbox_list):
         bbox_index = bbox_selector(pt_bbox)
         if debug:
-            print(f"Number of bounding box matching point: {len(pt_bbox)}")
-            print(f"List of bounding box matching point: {pt_bbox}")
+            print(f"Number of bounding box matching point {pt_index}: {len(pt_bbox)}")
+            print(f"List of bounding box matching point {pt_index}: {pt_bbox}")
             print(f"Selected bounding box: {pt_bbox[bbox_index]}")
-        img_clip_list.append(img_clip(img, pt_bbox[bbox_index]))
+            img_bbox = draw_contour(img, pt_bbox, bbox=True, line_thick=10)
+            display_img(img_bbox, title=f"Bounding box matching point {pt_index}", fig_size=(10, 10))
+        # clip the image based on the identified bounding box
+        img_extract = img_clip(img, pt_bbox[bbox_index])
+        # rotate the image if needed
+        img_extract = img_orient(img_extract, param["orient_out"][pt_index])
+        img_clip_list.append(img_extract)
     return(img_clip_list)
