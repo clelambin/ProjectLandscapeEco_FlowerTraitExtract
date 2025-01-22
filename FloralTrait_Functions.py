@@ -107,6 +107,18 @@ def contour_include(contour_list, point_list):
                 pt_cont_list[point_index].append(min_bbox)
     # return list of matching bounding box
     return(pt_cont_list)
+
+# contour_thin: remove the double line from findContour (on thin edge detection)
+# findContour start from top point (highest y value) and rotated counter clockwise (for outer contour)
+#def contour_thin(contour, eps_dist=0.1):
+#    contour_prep = np.zeros(contour.shape)
+#
+#    # Record each section of the contour
+#    contour_section = []
+#    point_start = contour[0, :]
+#    # Loop through contour points and check if goes backward
+#    for (i, pt) in enumerate(contour):
+#        # compute distance between current point and the next
     
 # contour_filter: loop through a list of contour, return contour which match the required properties
 def contour_filter(contour_list, area_min, area_max):
@@ -273,6 +285,7 @@ def feature_extract(img, param, debug=False):
         # clip the image based on the identified bounding box
         img_extract = img_clip(img, pt_bbox[bbox_index])
         # rotate the image if needed
-        img_extract = img_orient(img_extract, param["orient_out"][pt_index])
+        if "orient_out" in param:
+            img_extract = img_orient(img_extract, param["orient_out"][pt_index])
         img_clip_list.append(img_extract)
     return(img_clip_list)
