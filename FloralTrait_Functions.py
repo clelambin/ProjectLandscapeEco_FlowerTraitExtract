@@ -138,7 +138,7 @@ def contour_filter(contour_list, area_min, area_max):
 # bbox_selector: select best bounding box based on given criteria (biggest area)
 def bbox_selector(bbox_list):
     # initialise selected value
-    select_index = 0
+    select_index = -1
     select_area  = 0
     for (bbox_index, bbox) in enumerate(bbox_list):
         # compute area of bounding box
@@ -242,14 +242,15 @@ def img_orient(img, axis="x", direction="clockwise"):
 
 # feature_extract: return list of clipped images (one per feature)
 def feature_extract(img, param, debug=False):
-    # initialise clipped image list
-    img_clip_list = []
+    # initialise clipped image as a dictionary
+    img_clip_dict = {}
+    # if no feature_label define, create one
+    if "feature_label" not in param:
+        nb_feature = len(param["feature_list"])
+        param["feature_label"] = list(range(nb_feature))
     # rotate the image if orientation parameter specified
     if "orient_in" in param:
         img = img_orient(img, param["orient_in"])
-    else:
-        # inform the user
-        print("The parameter list does not contain any \"orient_in\" value, skipping image orientation")
     # scale parameters (after image orientation for correct image shape)
     param = param_scale(img, param)
     
@@ -276,16 +277,21 @@ def feature_extract(img, param, debug=False):
     # for each point, select the bonding box with biggest area and apply clipping
     for (pt_index, pt_bbox) in enumerate(pt_bbox_list):
         bbox_index = bbox_selector(pt_bbox)
-        if debug:
-            print(f"Number of bounding box matching point {pt_index}: {len(pt_bbox)}")
-            print(f"List of bounding box matching point {pt_index}: {pt_bbox}")
-            print(f"Selected bounding box: {pt_bbox[bbox_index]}")
-            img_bbox = draw_contour(img, pt_bbox, bbox=True, line_thick=10)
-            display_img(img_bbox, title=f"Bounding box matching point {pt_index}", fig_size=(10, 10))
-        # clip the image based on the identified bounding box
-        img_extract = img_clip(img, pt_bbox[bbox_index])
-        # rotate the image if needed
-        if "orient_out" in param:
-            img_extract = img_orient(img_extract, param["orient_out"][pt_index])
-        img_clip_list.append(img_extract)
-    return(img_clip_list)
+        # if no index found, retrun -1
+        if bbox_index == -1:
+            if debug:
+                print(f"No bounding box matching point {pt_index}, skipping")
+        else:
+            if debug:
+                print(f"Number of bounding box matching point {pt_index}: {len(pt_bbox)}")
+                print(f"List of bounding box matching point {pt_index}: {pt_bbox}")
+                print(f"Selected bounding box: {pt_bbox[bbox_index]}")
+                img_bbox = draw_contour(img, pt_bbox, bbox=True, line_thick=10)
+                display_img(img_bbox, title=f"Bounding box matching point {pt_index}", fig_size=(10, 10))
+            # clip the image based on the identified bounding box
+            img_extract = img_clip(img, pt_bbox[bbox_index])
+            # rotate the image if needed
+            if "orient_out" in param:
+                img_extract = img_orient(img_extract, param["orient_out"][pt_index])
+            img_clip_dict[param["feature_label"][pt_index]] = img_extract
+    return(img_clip_dict)
