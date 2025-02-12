@@ -127,7 +127,6 @@ def contour_include(contour_list, point_list):
 
 # contour_thin: remove the double line from findContour (on thin edge detection)
 # findContour start from top point (highest y value) and rotated counter clockwise (for outer contour)
-# STATUS: NOT FINISHED
 def contour_thin(contour, angle_tresh = 30, dist=2):
     # convert angle to radiant
     angle_tresh_rad = angle_tresh * np.pi/180
@@ -139,7 +138,7 @@ def contour_thin(contour, angle_tresh = 30, dist=2):
     angle = 180
     i     = 1
     # loop through contour points and compute angle between previous and next point
-    while abs(angle) > angle_tresh_rad and i<contour_len-1:
+    while abs(angle) > angle_tresh_rad and i<contour_len-1-dist:
         contour_section.append(contour[i])
         # compute angle for next point and repeat the loop
         angle = segment_angle(contour[i], contour[i-dist], contour[i+dist])
@@ -372,16 +371,17 @@ def param_scale(img, param):
     area  = height * width
     # invert width and height for scaling since coordinate are indicated in (x, y)
     scale = np.array([width, height])
+    
     # check range of feature_list for each point
     for (index, feature) in enumerate(param["feature_list"]):
         # if all coordinates below one, coordinates relative to image size, apply scaling
         if max(feature) < 1:
             param["feature_list"][index] = np.array(feature) * scale
-    # check contour_area min and max
-    if param["contour_area_min"] < 1:
-        param["contour_area_min"] = param["contour_area_min"] * area
-    if param["contour_area_max"] < 1:
-        param["contour_area_max"] = param["contour_area_max"] * area
+    # for all area parameter, if value below one, scael by area
+    for (key, value) in param.items():
+        if "area" in key:
+            if value < 1:
+                param[key] = value * area
     # output updated parameter dictionary
     return(param)
 
@@ -516,18 +516,7 @@ def feature_extract(img, param, debug=False):
     return(img_clip_dict)
 
 # trait_area: extract frontal area from contour
-# STATUS: TO CHECK
-def trait_area(contour_list, center=None, scale=1, img_draw=None):
-    # extract outer contour from contour list
-    (contour_list, convex_hull) = contour_outer(contour_list, img = img_draw)
-
-    # if center not specified, use the cog of the convex_hull
-    if center is None:
-        hull_mmts = cv2.moments(convex_hull)
-        hull_cogx = int(hull_mmts["m10"]/hull_mmts["m00"])
-        hull_cogy = int(hull_mmts["m01"]/hull_mmts["m00"])
-        center = (hull_cogx, hull_cogy)
-
+def trait_area(contour_list, center, scale=1, img_draw=None):
     # order each contour based on the polar coordinate of its middle points and check contour orientation
     contour_angle  = []
     contour_orient = []
@@ -575,24 +564,75 @@ def trait_area(contour_list, center=None, scale=1, img_draw=None):
         draw_contour(img_draw, [contour_connect], img_copy=False)
 
     # return computed area
-    return(area_px, area_scale, center)
+    return(area_px, area_scale)
+
+# trait_diameter: measure the minimum size of the bounding box of the flower outer contour
+def trait_diameter(contour_out, scale=1, img_draw=None):
+    # connect all contours
+    contour_connect = np.vstack([contour for contour in contour_out])
+    
+    # get min area bounding box of outer contour
+    bbox_out = cv2.minAreaRect(contour_connect)
+
+    # the flower diameter is the smallest length of the bounding box
+    diam_px    = min(bbox_out[1])
+    diam_scale = diam_px * scale
+
+    # if img_draw defined, draw a line to indicate the flower diameter
+    if img_draw is not None:
+        bbox_line = [bbox_out[0], (0, diam_px), bbox_out[2]]
+        draw_contour(img_draw, [bbox_line], bbox=True, img_copy=False)
+
+    # return computed flower diameter
+    return(diam_px, diam_scale)
+
+def trait_corola(img, center, param, scale=1, debug=False, img_draw=None):
+    # for corola openning, rerun contour extraction with a different parameter
+    param_corola = param
+    param_corola["dilate_size"]      = param_corola["corola_dilate"]
+    param_corola["contour_area_max"] = param_corola["corola_area_max"]
+
+    # extract contour with updated parameter
+    contour_list = feature_contour(img, param_corola, debug=debug)
+    # select bounding box which contain the specified center
+    # (in this case, only one contour is included)
+    bbox_corola = contour_include(contour_list, [center])[0]
+    # select biggest bounding box amoung listed one
+    bbox_index = bbox_selector(bbox_corola)
+
+    # corola opening is the max dimension of the bounding box
+    corola_px    = max(bbox_corola[bbox_index][1])
+    corola_scale = corola_px * scale
+    
+    # if img_draw defined, draw a line to indicate the corola opening
+    if img_draw is not None:
+        bbox_line = [bbox_corola[bbox_index][0], (corola_px, 0), bbox_corola[bbox_index][2]]
+        draw_contour(img_draw, [bbox_line], bbox=True, img_copy=False)
+
+    # output corola opening
+    return(corola_px, corola_scale)
 
 # trait_front: traits extraction for front picture of flower
-def trait_front(img, param, scale=1, debug=False):
+def trait_front(img, param, scale=1, debug=False, out_img=False):
     # define trait dictionary where all traits will be saved
     trait_dict = {}
-    
     # scale parameters (after image orientation for correct image shape)
     param = param_scale(img, param)
-
     # prepare image and extract contour
     contour_list = feature_contour(img, param, debug, thin=True)
+    # extract outer contour from contour list
+    (contour_out, convex_hull) = contour_outer(contour_list)
+
+    # computer center of rotation from convex hull
+    hull_mmts = cv2.moments(convex_hull)
+    hull_cogx = int(hull_mmts["m10"]/hull_mmts["m00"])
+    hull_cogy = int(hull_mmts["m01"]/hull_mmts["m00"])
+    center = (hull_cogx, hull_cogy)
 
     # if a threshold value specified, used as a mask to filter the image
     if "color_threshold" in param:
         # rerun image preprocessing (without Canny) to help for threshold process
         img_pre = img_prep(img, param["close_size"], param["blur_size"], canny=False)
-    
         # select only contour within main image
         img_grey = cv2.cvtColor(img_pre, cv2.COLOR_RGB2GRAY)
         img_mask = img_thresh(img_grey, thresh=param["color_threshold"])
@@ -611,24 +651,38 @@ def trait_front(img, param, scale=1, debug=False):
             # display extracted mask and contour
             img_draw = draw_contour(img, contour_mask)
             display_img(img_draw, title="Image with mask")
-
+            
     if debug:
         img_draw = draw_contour(img, contour_list)
         display_img(img_draw, title="Image with contours")
 
     # compute image area
     img_draw = img.copy()
-    (area_px, area_scale, center) = trait_area(contour_list, scale=scale, img_draw=img_draw)
-
+    (area_px, area_scale) = trait_area(contour_out, center, scale=scale, img_draw=img_draw)
+    
+    # plot mask cog in drawn image
+    draw_contour(img_draw, [(center, (2,2), 0)], bbox=True, img_copy=False)
     if debug:
-        # plot mask cog in drawn image
-        draw_contour(img_draw, [(center, (2,2), 0)], bbox=True, img_copy=False)
         # display drawn contour of flower (for frontal area)
         display_img(img_draw, title="Flower outer contour for area")
 
-    # save area to trait dictionary
-    trait_dict["frontal_area_px"]     = area_px
-    trait_dict["frontal_area_scaled"] = area_scale
+    # measure flower diameter from outer contour
+    (flower_diam_px, flower_diam_scale) = trait_diameter(contour_out, scale=scale, img_draw=img_draw)
 
-    # return trait dictionary
-    return(trait_dict)
+    # measure the corola opening
+    (corola_opening_px, corola_opening_scale) = trait_corola(img, center, param, scale, debug, img_draw)
+
+    # save all traits to trait dictionary
+    trait_dict["frontal_area_px"]        = area_px
+    trait_dict["frontal_area_scaled"]    = area_scale
+    trait_dict["flower_diameter_px"]     = flower_diam_px
+    trait_dict["flower_diameter_scaled"] = flower_diam_scale
+    trait_dict["corola_opening_px"]      = corola_opening_px
+    trait_dict["corola_opening_scale"]   = corola_opening_scale
+
+    if out_img:
+        # return trait dictionary as well as img with drawn traits
+        return(trait_dict, img_draw)
+    else:
+        # return trait dictionary
+        return(trait_dict)
