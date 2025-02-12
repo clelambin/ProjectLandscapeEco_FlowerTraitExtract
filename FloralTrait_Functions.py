@@ -65,8 +65,21 @@ def draw_contour(img, contour_list, bbox=False, white_bgd=False, line_thick=5, i
 def polar_angle(contour, center):
     # center contour around cog
     contour_center = contour - center
-    contour_angle  = np.arctan2(contour_center[:, 0], contour_center[:, 1])
+    #contour_angle  = np.arctan2(contour_center[:, 0], contour_center[:, 1])
+    contour_angle  = np.arctan2(contour_center[0], contour_center[1])
+    # arctan2 range from -180 to 180 (lead to a break at 180/-180), convert negative angle to fix
+    #if contour_angle < 0:
+    #    contour_angle = 2*np.pi + contour_angle
     return(contour_angle)
+
+# segment_angle: compute the angle between 3 points
+# adapted from: https://stackoverflow.com/questions/1211212/how-to-calculate-an-angle-from-three-points
+def segment_angle(orig, pt1, pt2):
+    # flatten all points (bacause default contour has 3 dimensions, not 2)
+    orig = orig.flatten()
+    pt1  = pt1.flatten()
+    pt2  = pt2.flatten()
+    return(np.arctan2(pt1[1]-orig[1], pt1[0]-orig[0]) - np.arctan2(pt2[1]-orig[1], pt2[0]-orig[0]))
     
 # functions from https://stackoverflow.com/questions/55641425/check-if-two-contours-intersect
 def ccw(A,B,C):
@@ -115,15 +128,43 @@ def contour_include(contour_list, point_list):
 # contour_thin: remove the double line from findContour (on thin edge detection)
 # findContour start from top point (highest y value) and rotated counter clockwise (for outer contour)
 # STATUS: NOT FINISHED
-#def contour_thin(contour, eps_dist=0.1):
-#    contour_prep = np.zeros(contour.shape)
-#
-#    # Record each section of the contour
-#    contour_section = []
-#    point_start = contour[0, :]
-#    # Loop through contour points and check if goes backward
-#    for (i, pt) in enumerate(contour):
-#        # compute distance between current point and the next
+def contour_thin(contour, angle_tresh = 30, dist=2):
+    # convert angle to radiant
+    angle_tresh_rad = angle_tresh * np.pi/180
+    # save contour length
+    contour_len = len(contour)
+    # record each section of the contour
+    contour_section = [contour[0]]
+    # initialise the loop
+    angle = 180
+    i     = 1
+    # loop through contour points and compute angle between previous and next point
+    while abs(angle) > angle_tresh_rad and i<contour_len-1:
+        contour_section.append(contour[i])
+        # compute angle for next point and repeat the loop
+        angle = segment_angle(contour[i], contour[i-dist], contour[i+dist])
+        i += 1
+
+    # once we reach one side of the contour, repeat starting from the oposite direction
+    contour_section.reverse()
+    # compute angle at extremety to check if top point (index 0) is an extremety of the contour
+    angle = segment_angle(contour[0], contour[dist], contour[-dist])
+    j     = -1
+    while abs(angle) > angle_tresh_rad and contour_len+j>i:
+        contour_section.append(contour[j])
+        # compute angle for next point and repeat the loop
+        angle = segment_angle(contour[j], contour[j-dist], contour[j+dist])
+        j -= 1
+
+    # if j and i reach each other, the contour could not be thinned, alert the user and try to reduce the distance
+    if contour_len+j == i and dist > 1:
+        print(f"Warning, contour not thinned, retry thining with dist={dist-1}")
+        contour_section = contour_thin(contour, angle_tresh, dist-1)
+    elif contour_len+j == i:
+        print("Reach minimum thining distance, contour not thinned")
+
+    # return thined contour
+    return(np.array(contour_section))
     
 # contour_filter: loop through a list of contour, return contour which match the required properties
 def contour_filter(contour_list, area_min, area_max):
@@ -215,7 +256,44 @@ def contour_outer(contour_list, img=None):
         if contour_intersect(convex_hull, contour):
             contour_kept.append(contour)
     # return outer contours
-    return(contour_kept)
+    return(contour_kept, convex_hull)
+    
+# conponent_reorder: reorder a 2D contour so all points are in direct connection to each other (if possible)
+#   used for reordering contour from the image_contour(mth="connectedComponent")
+#   it assumes that there is always a point in direct contact (8 connected) each point
+def component_reorder(contour):
+    # define 3 lists: process lists the points remaining to process
+    #                 ordered lists the points already ordered
+    #                 skipped lists the points skipped in a given itteration
+    process = contour[1:]
+    ordered = [contour[0]]
+    skipped = []
+    while len(process) != 0:
+        for point in process:
+            # check if distance with last ordred point is less than 2 (either 1 for 4-connected or sqrt(2) for diagonal)
+            dist = np.linalg.norm(ordered[-1] - point)
+            # if distance below two, consider the point connected to the previous one, otherwise, skip it
+            if dist < 2:
+                ordered.append(point)
+            else:
+                skipped.append(point)
+
+        # check if some points cannot be added (never defined as a distance of 2
+        if len(process) == len(skipped):
+            # all points to process have been skipped, stop the loop and alert the user
+            print(f"Warning, {len(skipped)} points could not be reordered and have been excluded from the contour")
+            #print(f"Last point: {ordered[-1]}")
+            #print(np.array(skipped))
+            process = []
+        else:
+            # once looped through all processed points, set the skipped points to the remaining points to process
+            # (reverse order because assume points are likely to come in reverse order (U shape contour)
+            process = skipped[::-1]
+            #process = skipped
+            skipped = []
+            
+    # return ordered contour
+    return(np.array(ordered))
 
 # bbox_selector: select best bounding box based on given criteria (biggest area)
 def bbox_selector(bbox_list):
@@ -315,8 +393,31 @@ def img_dilate(img, size):
     return(img)
 
 # img_contour: extract contour from prepared image
-def img_contour(img):
-    contour, _ = cv2.findContours(img, cv2.RETR_TREE, cv2.CHAIN_APPROX_SIMPLE)
+def img_contour(img, mth="findContour"):
+    if mth=="findContour":
+        contour, _ = cv2.findContours(img, cv2.RETR_TREE, cv2.CHAIN_APPROX_SIMPLE)
+        
+    elif mth=="connectedComponents":
+        # initialise contour list
+        contour=[]
+        
+        # connected component return an image with pixel equal to the detected component number (0 if not a component)
+        # from: https://stackoverflow.com/questions/46441893/connected-component-labeling-in-python
+        cpnt_nb, cpnt_list = cv2.connectedComponents(img, connectivity=8)
+        # alternativ algo: https://docs.opencv.org/3.4/d3/dc0/group__imgproc__shape.html#ga5ed7784614678adccb699c70fb841075
+        #cpnt_nb, cpnt_list = cv2.connectedComponentsWithAlgorithm(img, connectivity=8, ltype=cv2.CV_32S, ccltype=cv2.CCL_SAUF)
+        
+        # for each component, extract index of all cell with value equal to corresponding component
+        for index in range(1, cpnt_nb):
+            contour_cpnt = np.argwhere(cpnt_list==index)
+            # reorder point to maintain contacts
+            contour_cpnt = component_reorder(contour_cpnt)
+            # reshape to be consistent with finContour output
+            contour_cpnt = np.expand_dims(contour_cpnt[:,[1, 0]], axis=1)
+            #contour_cpnt = contour_cpnt.reshape((-1, 1, 2))
+            contour.append(contour_cpnt)
+
+    # output extracted contour list
     return(contour)
 
 # img_orient: orient the image so that longest edge along the direction (x or y axis)
@@ -336,7 +437,7 @@ def img_orient(img, axis="x", direction="clockwise"):
     return(img)
 
 # feature_contour: prepare image and extract contour list
-def feature_contour(img, param, debug=False):
+def feature_contour(img, param, debug=False, mth="findContour", thin=False):
     # prepare image for edge extraction
     img_pre = img_prep(img, param["close_size"], param["blur_size"])
     if debug:
@@ -347,12 +448,24 @@ def feature_contour(img, param, debug=False):
         img_pre = img_dilate(img_pre, param["dilate_size"])
     
     # extract contour list
-    contour_list = img_contour(img_pre)
+    contour_list = img_contour(img_pre, mth=mth)
     if debug:
         print(f"Number of initial contour: {len(contour_list)}")
         display_img(255-img_pre, title="Negative of prepared image", fig_size=(10, 10), cmap="grey")
     # filter relevant contour
     contour_list = contour_filter(contour_list, param["contour_area_min"], param["contour_area_max"])
+    # if request thining, apply on each contours
+    if thin:
+        contour_process = contour_list
+        contour_list = []
+        for contour in contour_process:
+            contour_list.append(contour_thin(contour))
+    # if using connectedComponent method, need to reorder point list
+    if mth == "connectedComponents":
+        contour_process = contour_list
+        contour_list = []
+        for contour in contour_process:
+            contour_list.append(component_reorder(contour))
     if debug:
         print(f"Number of contour kept: {len(contour_list)}")
         img_cont = draw_contour(img, contour_list)
@@ -404,31 +517,65 @@ def feature_extract(img, param, debug=False):
 
 # trait_area: extract frontal area from contour
 # STATUS: TO CHECK
-def trait_area(contour_list, center, scale=1, img_draw=None):
+def trait_area(contour_list, center=None, scale=1, img_draw=None):
     # extract outer contour from contour list
-    contour_list = contour_outer(contour_list, img = img_draw)
+    (contour_list, convex_hull) = contour_outer(contour_list, img = img_draw)
 
-    # reorder points from all contours based on polar coordinate around center
-    # connect all contour together and 
-    contour_outer_all  = np.vstack([contour for contour in contour_list])
+    # if center not specified, use the cog of the convex_hull
+    if center is None:
+        hull_mmts = cv2.moments(convex_hull)
+        hull_cogx = int(hull_mmts["m10"]/hull_mmts["m00"])
+        hull_cogy = int(hull_mmts["m01"]/hull_mmts["m00"])
+        center = (hull_cogx, hull_cogy)
+
+    # order each contour based on the polar coordinate of its middle points and check contour orientation
+    contour_angle  = []
+    contour_orient = []
+    for contour in contour_list:
+        contour_mid = contour[int(len(contour)/2)].flatten()
+        contour_angle.append(polar_angle(contour_mid, center))
+        
+        # check the orientation of the contour by comparing angle of first and last point
+        angle_start = polar_angle(contour[0].flatten(), center)
+        angle_end   = polar_angle(contour[-1].flatten(), center)
+        # if angle inverse and both angle of the same sign, inverse them
+        # (need to check for the sign because of gap between -180 and 180 points (at the same location but oposite value)
+        if angle_start < angle_end and angle_start*angle_end > 0:
+            contour_orient.append(contour[::-1])
+            #print("invert order of contour")
+            #print(f"Mid point of contour: {contour_mid}")
+            #print(f"Angle start: {angle_start*180/np.pi}, angle end: {angle_end*180/np.pi}")
+        else:
+            contour_orient.append(contour)
+        #contour_orient.append(contour)
+
+    # sort contour based on computed angle
+    # (multiply the aray by -1 to get reversed order)
+    contour_order = np.argsort(-np.array(contour_angle))
+    contour_order = contour_order.flatten()
+
+    contour_sort  = [contour_orient[i] for i in contour_order]
     
-    # compute average polar angle for each contour and sort them by average angle
-    contour_angle = polar_angle(contour_outer_all[:,0,:], center)
-    contour_sort  = np.argsort(contour_angle)
+    # connect all contour together
+    contour_connect  = np.vstack([contour for contour in contour_sort])
     
-    # sort contour based on computed index list
-    contour_outer_sort = contour_outer_all[contour_sort]
+    ## compute average polar angle for each contour and sort them by average angle
+    #contour_angle = polar_angle(contour_outer_all[:,0,:], center)
+    #contour_sort  = np.argsort(contour_angle)
+    #
+    ## sort contour based on computed index list
+    #contour_outer_sort = contour_outer_all[contour_sort]
 
     # compute area of sorter contour in pixel and scaled
-    area_px    = cv2.contourArea(contour_outer_sort)
+    area_px    = cv2.contourArea(contour_connect)
     area_scale = area_px * (scale**2)
 
     # if img_draw defined, draw sorted contour on image
     if img_draw is not None:
-        draw_contour(img_draw, [contour_outer_sort], img_copy=False)
+        draw_contour(img_draw, [contour_connect], img_copy=False)
 
     # return computed area
-    return(area_px, area_scale)
+    return(area_px, area_scale, center)
 
 # trait_front: traits extraction for front picture of flower
 def trait_front(img, param, scale=1, debug=False):
@@ -439,43 +586,43 @@ def trait_front(img, param, scale=1, debug=False):
     param = param_scale(img, param)
 
     # prepare image and extract contour
-    contour_list = feature_contour(img, param, debug)
+    contour_list = feature_contour(img, param, debug, thin=True)
 
-    # rerun image preprocessing (without Canny) to help for threshold process
-    img_pre = img_prep(img, param["close_size"], param["blur_size"], canny=False)
-
-    # select only contour within main image
-    img_grey = cv2.cvtColor(img_pre, cv2.COLOR_RGB2GRAY)
-    img_mask = img_thresh(img_grey, thresh=param["color_threshold"])
-    contour_mask = img_contour(img_mask)
+    # if a threshold value specified, used as a mask to filter the image
+    if "color_threshold" in param:
+        # rerun image preprocessing (without Canny) to help for threshold process
+        img_pre = img_prep(img, param["close_size"], param["blur_size"], canny=False)
+    
+        # select only contour within main image
+        img_grey = cv2.cvtColor(img_pre, cv2.COLOR_RGB2GRAY)
+        img_mask = img_thresh(img_grey, thresh=param["color_threshold"])
+        contour_mask = img_contour(img_mask)
+    
+        if debug:
+            display_img(img_mask, title="Thresholded image", cmap="grey")
+    
+        # select biggest contour from contour_mask and filter contour outside of the mask
+        mask_index = contour_selector(contour_mask)
+        contour_list = contour_masked(contour_list, contour_mask[mask_index])
+        
+        if debug:
+            # indicate number of found masks
+            print(f"Number of masked contour matching threshold: {len(contour_mask)}")
+            # display extracted mask and contour
+            img_draw = draw_contour(img, contour_mask)
+            display_img(img_draw, title="Image with mask")
 
     if debug:
-        display_img(img_mask, title="Thresholded image", cmap="grey")
-
-    # select biggest contour from contour_mask
-    mask_index = contour_selector(contour_mask)
-    contour_list = contour_masked(contour_list, contour_mask[mask_index])
-
-    # extract center of contour_mask
-    # (used as reference for polar coordinate ordering and position of corrola)
-    mask_mmts = cv2.moments(contour_mask[mask_index])
-    mask_cogx = int(mask_mmts["m10"]/mask_mmts["m00"])
-    mask_cogy = int(mask_mmts["m01"]/mask_mmts["m00"])
-
-    if debug:
-        # indicate number of found masks
-        print(f"Number of masked contour matching threshold: {len(contour_mask)}")
-        # display extracted mask and contour
-        img_draw = draw_contour(img, contour_mask)
-        display_img(img_draw, title="Image with mask")
         img_draw = draw_contour(img, contour_list)
         display_img(img_draw, title="Image with contours")
 
     # compute image area
     img_draw = img.copy()
-    (area_px, area_scale) = trait_area(contour_list, (mask_cogx, mask_cogy), scale=scale, img_draw=img_draw)
+    (area_px, area_scale, center) = trait_area(contour_list, scale=scale, img_draw=img_draw)
 
     if debug:
+        # plot mask cog in drawn image
+        draw_contour(img_draw, [(center, (2,2), 0)], bbox=True, img_copy=False)
         # display drawn contour of flower (for frontal area)
         display_img(img_draw, title="Flower outer contour for area")
 
