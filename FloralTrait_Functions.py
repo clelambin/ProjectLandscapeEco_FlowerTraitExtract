@@ -1,11 +1,7 @@
 ## Floral trait extractor - Functions
 # Description: set of function for the extraction of floral traits from picture
 #              designed for extraction of Impatiens glandulifera
-# Authors: - Clement Lambin
-# Created: 2025-01-10
-# Updated: 
-# Version: 00
-# Updates: 
+# Author: Clement Lambin
 
 ## Initialisation
 # Libraries
@@ -37,11 +33,11 @@ def display_img(img, title="", cmap=None, ref_img=(), fig_size=(10, 10), axis="o
     plt.show()
 
 # draw_contour: draw the given contour on the image
-def draw_contour(img, contour_list, bbox=False, white_bgd=False, line_thick=5, img_copy=True):
+def draw_contour(img, contour_list, bbox=False, bgd=None, line_thick=5, img_copy=True):
     # create destination image
-    # if requested white background, create an empty image of dimension of img
-    if white_bgd:
-        img_draw = 255 - np.zeros((img.shape[0], img.shape[1], 3), dtype=np.uint8)
+    # if requested uniform background, create an empty image of dimension of img
+    if bgd is not None:
+        img_draw = bgd - np.zeros((img.shape[0], img.shape[1], 1), dtype=np.uint8)
     elif img_copy:
         img_draw = img.copy()
     else:
@@ -53,7 +49,11 @@ def draw_contour(img, contour_list, bbox=False, white_bgd=False, line_thick=5, i
         if bbox:
             contour = np.intp(cv2.boxPoints(contour))
         # draw contour
-        color = (rng.randint(0,255), rng.randint(0,255), rng.randint(0,255))
+        if bgd is not None:
+            # if uniform contour, draw all contour in oposite color
+            color = (255-bgd)
+        else:
+            color = (rng.randint(0,255), rng.randint(0,255), rng.randint(0,255))
         cv2.drawContours(img_draw, [contour], 0, color, line_thick, cv2.LINE_8)
     #display_img(255-img_draw, title="Negative of retained contour", fig_size=(10, 10))
     # return image with drawn contour
@@ -84,6 +84,13 @@ def segment_angle(orig, pt1, pt2):
 # functions from https://stackoverflow.com/questions/55641425/check-if-two-contours-intersect
 def ccw(A,B,C):
     return (C[1]-A[1]) * (B[0]-A[0]) > (B[1]-A[1]) * (C[0]-A[0])
+
+# compare area and return true if higher area within bound
+def is_max_area(current_area, ref_area, max_area=None):
+    if max_area is None:
+        return(current_area > ref_area)
+    else:
+        return(current_area > ref_area and current_area < max_area)
 
 ## Functions
 # point_include: check if point in rotating rectangle after rotation
@@ -127,7 +134,7 @@ def contour_include(contour_list, point_list):
 
 # contour_thin: remove the double line from findContour (on thin edge detection)
 # findContour start from top point (highest y value) and rotated counter clockwise (for outer contour)
-def contour_thin(contour, angle_tresh = 30, dist=2):
+def contour_thin(contour, angle_tresh = 10, dist=2):
     # convert angle to radiant
     angle_tresh_rad = angle_tresh * np.pi/180
     # save contour length
@@ -157,10 +164,11 @@ def contour_thin(contour, angle_tresh = 30, dist=2):
 
     # if j and i reach each other, the contour could not be thinned, alert the user and try to reduce the distance
     if contour_len+j == i and dist > 1:
-        print(f"Warning, contour not thinned, retry thining with dist={dist-1}")
+        #print(f"Warning, contour not thinned, retry thining with dist={dist-1}")
         contour_section = contour_thin(contour, angle_tresh, dist-1)
     elif contour_len+j == i:
-        print("Reach minimum thining distance, contour not thinned")
+        print("Reach minimum thining distance, contour not thinned, use initial contour instead")
+        contour_section = contour
 
     # return thined contour
     return(np.array(contour_section))
@@ -295,7 +303,7 @@ def component_reorder(contour):
     return(np.array(ordered))
 
 # bbox_selector: select best bounding box based on given criteria (biggest area)
-def bbox_selector(bbox_list):
+def bbox_selector(bbox_list, max_area=None):
     # initialise selected value
     select_index = -1
     select_area  = 0
@@ -305,11 +313,32 @@ def bbox_selector(bbox_list):
         bbox_height = bbox[1][1]
         bbox_area   = bbox_width * bbox_height
         # check if new area bigger than previous one
-        if bbox_area > select_area:
+        if is_max_area(bbox_area, select_area, max_area):
             select_area  = bbox_area
             select_index = bbox_index
     # return index of biggest area
     return(select_index)
+    
+# bbox_line: get min/max of bounding box shape and plot relevant line in provided image (if any)
+# (expected format for bbox is the output of cv.minAreaRect(): rotated rectangle)
+def bbox_line(bbox, dim="min", img=None):
+    # define numpy command to use based on dim
+    np_command = {"min": "argmin",
+                  "max": "argmax"}
+    # call np.argmin or np.argmax based on dim
+    index  = getattr(np, np_command[dim])(bbox[1])
+    length = bbox[1][index]
+
+    # if img_draw defined, draw a line to indicate the flower diameter
+    if img is not None:
+        # to plot line, set other length of bounding box to 0
+        # (has to convert sub tupple to list to edit dimension)
+        bbox_line = [list(bbox[0]), list(bbox[1]), bbox[2]]
+        bbox_line[1][1-index] = 0
+        draw_contour(img, [bbox_line], bbox=True, img_copy=False)
+
+    # return relevant length
+    return(length)
 
 # img_thresh: apply a threshold on given image based on defined method
 def img_thresh(img, thresh=0, mth="binary"):
@@ -372,18 +401,23 @@ def param_scale(img, param):
     # invert width and height for scaling since coordinate are indicated in (x, y)
     scale = np.array([width, height])
     
-    # check range of feature_list for each point
+    # check range of feature_list and area ratio for each point
     for (index, feature) in enumerate(param["feature_list"]):
         # if all coordinates below one, coordinates relative to image size, apply scaling
-        if max(feature) < 1:
+        if max(feature) <= 1:
             param["feature_list"][index] = np.array(feature) * scale
+    for (index, feature) in enumerate(param.get("feature_max_ratio", {})):
+        # if all coordinates below one, coordinates relative to image size, apply scaling
+        if feature <= 1:
+            param["feature_max_ratio"][index] = feature * area
+    
     # for all area parameter, if value below one, scael by area
     for (key, value) in param.items():
         if "area" in key:
-            if value < 1:
+            if value <= 1:
                 param[key] = value * area
-    # output updated parameter dictionary
-    return(param)
+    # dictionary are modified in place, do not need to return it
+    return(None)
 
 # img_dilate: apply dilation to image (after Canny), used to connect edges together
 def img_dilate(img, size):
@@ -393,9 +427,12 @@ def img_dilate(img, size):
     return(img)
 
 # img_contour: extract contour from prepared image
-def img_contour(img, mth="findContour"):
+def img_contour(img, mth="findContour", contour_type="all"):
     if mth=="findContour":
-        contour, _ = cv2.findContours(img, cv2.RETR_TREE, cv2.CHAIN_APPROX_SIMPLE)
+        # define which contour to retreve
+        type_dict = {"all": "RETR_LIST",
+                     "out": "RETR_EXTERNAL"}
+        contour, _ = cv2.findContours(img, getattr(cv2, type_dict[contour_type]), cv2.CHAIN_APPROX_SIMPLE)
         
     elif mth=="connectedComponents":
         # initialise contour list
@@ -437,7 +474,12 @@ def img_orient(img, axis="x", direction="clockwise"):
     return(img)
 
 # feature_contour: prepare image and extract contour list
-def feature_contour(img, param, debug=False, mth="findContour", thin=False):
+def feature_contour(img, param, debug=False, mth="findContour"):
+    # output used parameters)
+    if debug:
+        print("Parameter dictionary:")
+        print(param)
+    
     # prepare image for edge extraction
     img_pre = img_prep(img, param["close_size"], param["blur_size"])
     if debug:
@@ -452,20 +494,20 @@ def feature_contour(img, param, debug=False, mth="findContour", thin=False):
     if debug:
         print(f"Number of initial contour: {len(contour_list)}")
         display_img(255-img_pre, title="Negative of prepared image", fig_size=(10, 10), cmap="grey")
+        img_cont = draw_contour(img, contour_list)
+        display_img(img_cont, title="Image with all contour", fig_size=(10, 10))
+        
     # filter relevant contour
     contour_list = contour_filter(contour_list, param["contour_area_min"], param["contour_area_max"])
-    # if request thining, apply on each contours
-    if thin:
-        contour_process = contour_list
-        contour_list = []
-        for contour in contour_process:
-            contour_list.append(contour_thin(contour))
+
     # if using connectedComponent method, need to reorder point list
     if mth == "connectedComponents":
         contour_process = contour_list
         contour_list = []
         for contour in contour_process:
             contour_list.append(component_reorder(contour))
+
+    # display all retained contour (after filtering)
     if debug:
         print(f"Number of contour kept: {len(contour_list)}")
         img_cont = draw_contour(img, contour_list)
@@ -474,18 +516,22 @@ def feature_contour(img, param, debug=False, mth="findContour", thin=False):
     return(contour_list)
 
 # feature_extract: return list of clipped images (one per feature)
-def feature_extract(img, param, debug=False):
+def feature_extract(img, param_init, debug=False):
+    # create a copy of the provided parameter to avoid inplace update
+    param = param_init.copy()
     # initialise clipped image as a dictionary
     img_clip_dict = {}
     # if no feature_label define, create one
+    nb_feature = len(param["feature_list"])
     if "feature_label" not in param:
-        nb_feature = len(param["feature_list"])
         param["feature_label"] = list(range(nb_feature))
+    if "feature_max_ratio" not in param:
+        param["feature_max_ratio"] = [1] * nb_feature
     # rotate the image if orientation parameter specified
     if "orient_in" in param:
         img = img_orient(img, param["orient_in"])
     # scale parameters (after image orientation for correct image shape)
-    param = param_scale(img, param)
+    param_scale(img, param)
 
     # prepare image and extract contour
     contour_list = feature_contour(img, param, debug)
@@ -495,7 +541,7 @@ def feature_extract(img, param, debug=False):
     
     # for each point, select the bonding box with biggest area and apply clipping
     for (pt_index, pt_bbox) in enumerate(pt_bbox_list):
-        bbox_index = bbox_selector(pt_bbox)
+        bbox_index = bbox_selector(pt_bbox, param["feature_max_ratio"][pt_index])
         # if no index found, retrun -1
         if bbox_index == -1:
             if debug:
@@ -516,7 +562,7 @@ def feature_extract(img, param, debug=False):
     return(img_clip_dict)
 
 # trait_area: extract frontal area from contour
-def trait_area(contour_list, center, scale=1, img_draw=None):
+def trait_area(contour_list, center, scale=1, img_draw=None, over_contour=False, area_perim_ratio=None):
     # order each contour based on the polar coordinate of its middle points and check contour orientation
     contour_angle  = []
     contour_orient = []
@@ -554,10 +600,23 @@ def trait_area(contour_list, center, scale=1, img_draw=None):
     #
     ## sort contour based on computed index list
     #contour_outer_sort = contour_outer_all[contour_sort]
+    
+    # if img_draw defined, draw sorted contour and rerun find contour 
+    if over_contour and img_draw is not None:
+        img_contour_only = draw_contour(img_draw, [contour_connect], bgd=0, line_thick=5)
+        contour_list  = img_contour(img_contour_only, contour_type="out")
+        contour_connect = contour_list[0]
 
     # compute area of sorter contour in pixel and scaled
     area_px    = cv2.contourArea(contour_connect)
     area_scale = area_px * (scale**2)
+
+    # if area perimeter ratio specified, check perimeter and if ratio out of bound, change area to 0
+    if area_perim_ratio is not None:
+        perim_px = cv2.arcLength(contour_connect, True)
+        if area_px / perim_px <= area_perim_ratio:
+            area_px    = 0
+            area_scale = 0
 
     # if img_draw defined, draw sorted contour on image
     if img_draw is not None:
@@ -567,28 +626,32 @@ def trait_area(contour_list, center, scale=1, img_draw=None):
     return(area_px, area_scale)
 
 # trait_diameter: measure the minimum size of the bounding box of the flower outer contour
-def trait_diameter(contour_out, scale=1, img_draw=None):
+def trait_diameter(contour_out, center=None, scale=1, img_draw=None):
     # connect all contours
     contour_connect = np.vstack([contour for contour in contour_out])
+
+    # if center provided, filter all points above center (only focus on botom petals)
+    if center is not None:
+        contour_connect = contour_connect[contour_connect[:,0,1] > center[1]]
+        # if filter all point above the center, look at max value instead (because contour split in 2)
+        dim_bbox = "max"
+    else:
+        dim_bbox = "min"
     
     # get min area bounding box of outer contour
     bbox_out = cv2.minAreaRect(contour_connect)
-
-    # the flower diameter is the smallest length of the bounding box
-    diam_px    = min(bbox_out[1])
+    # the flower diameter is the smallest (or biggest) length of the bounding box
+    diam_px = bbox_line(bbox_out, dim=dim_bbox, img=img_draw)
+    # convert flower diameter based on provided scaling
     diam_scale = diam_px * scale
-
-    # if img_draw defined, draw a line to indicate the flower diameter
-    if img_draw is not None:
-        bbox_line = [bbox_out[0], (0, diam_px), bbox_out[2]]
-        draw_contour(img_draw, [bbox_line], bbox=True, img_copy=False)
 
     # return computed flower diameter
     return(diam_px, diam_scale)
 
 def trait_corola(img, center, param, scale=1, debug=False, img_draw=None):
     # for corola openning, rerun contour extraction with a different parameter
-    param_corola = param
+    # (as dictionary are mutable objects, they need to be copied, otherwise, still point to the original)
+    param_corola = param.copy()
     param_corola["dilate_size"]      = param_corola["corola_dilate"]
     param_corola["contour_area_max"] = param_corola["corola_area_max"]
 
@@ -599,29 +662,53 @@ def trait_corola(img, center, param, scale=1, debug=False, img_draw=None):
     bbox_corola = contour_include(contour_list, [center])[0]
     # select biggest bounding box amoung listed one
     bbox_index = bbox_selector(bbox_corola)
-
-    # corola opening is the max dimension of the bounding box
-    corola_px    = max(bbox_corola[bbox_index][1])
-    corola_scale = corola_px * scale
     
-    # if img_draw defined, draw a line to indicate the corola opening
-    if img_draw is not None:
-        bbox_line = [bbox_corola[bbox_index][0], (corola_px, 0), bbox_corola[bbox_index][2]]
-        draw_contour(img_draw, [bbox_line], bbox=True, img_copy=False)
+    # if no index found, retrun -1
+    if bbox_index == -1:
+        # no bounding box matching corola opening, set to 0
+        corola_px = 0
+        if debug:
+            print(f"No bounding box matching point {center}, set corola opening to 0")
+    else:
+        # corola opening is the max dimension of the bounding box
+        corola_px = bbox_line(bbox_corola[bbox_index], dim="max", img=img_draw)
+            
+    # Apply scaling on corola opening
+    corola_scale = corola_px * scale
 
     # output corola opening
     return(corola_px, corola_scale)
 
 # trait_front: traits extraction for front picture of flower
-def trait_front(img, param, scale=1, debug=False, out_img=False):
+def trait_front(img, param_init, scale=1, debug=False, out_img=False):
+    # create a copy of the provided parameter to avoid inplace update
+    param = param_init.copy()
+    
     # define trait dictionary where all traits will be saved
     trait_dict = {}
     # scale parameters (after image orientation for correct image shape)
-    param = param_scale(img, param)
+    param_scale(img, param)
     # prepare image and extract contour
-    contour_list = feature_contour(img, param, debug, thin=True)
+    contour_list = feature_contour(img, param, debug)
     # extract outer contour from contour list
     (contour_out, convex_hull) = contour_outer(contour_list)
+
+    ## apply thining on each outer contour
+    #contour_process = contour_out
+    #contour_out = []
+    #for contour in contour_process:
+    #    contour_out.append(contour_thin(contour))
+    
+    # alt: for each contour, check if thin contour (by computing contour area), if thin, apply thinning
+    contour_process = contour_out
+    contour_out = []
+    for contour in contour_process:
+        contour_area = cv2.contourArea(contour)
+        # compare contour area to min bouding box area
+        if contour_area < param["contour_area_min"] / 10:
+            contour_out.append(contour_thin(contour))
+        else:
+            contour_out.append(contour)
 
     # computer center of rotation from convex hull
     hull_mmts = cv2.moments(convex_hull)
@@ -643,7 +730,7 @@ def trait_front(img, param, scale=1, debug=False, out_img=False):
     
         # select biggest contour from contour_mask and filter contour outside of the mask
         mask_index = contour_selector(contour_mask)
-        contour_list = contour_masked(contour_list, contour_mask[mask_index])
+        contour_out = contour_masked(contour_out, contour_mask[mask_index])
         
         if debug:
             # indicate number of found masks
@@ -653,21 +740,19 @@ def trait_front(img, param, scale=1, debug=False, out_img=False):
             display_img(img_draw, title="Image with mask")
             
     if debug:
-        img_draw = draw_contour(img, contour_list)
-        display_img(img_draw, title="Image with contours")
+        img_draw = draw_contour(img, contour_out)
+        display_img(img_draw, title="Image with thinned outer contours")
 
     # compute image area
     img_draw = img.copy()
-    (area_px, area_scale) = trait_area(contour_out, center, scale=scale, img_draw=img_draw)
+    (area_px, area_scale) = trait_area(contour_out, center, scale=scale, img_draw=img_draw,
+                                       area_perim_ratio=param.get("area_perimeter_ratio", None))
     
     # plot mask cog in drawn image
     draw_contour(img_draw, [(center, (2,2), 0)], bbox=True, img_copy=False)
-    if debug:
-        # display drawn contour of flower (for frontal area)
-        display_img(img_draw, title="Flower outer contour for area")
 
     # measure flower diameter from outer contour
-    (flower_diam_px, flower_diam_scale) = trait_diameter(contour_out, scale=scale, img_draw=img_draw)
+    (flower_diam_px, flower_diam_scale) = trait_diameter(contour_out, center, scale=scale, img_draw=img_draw)
 
     # measure the corola opening
     (corola_opening_px, corola_opening_scale) = trait_corola(img, center, param, scale, debug, img_draw)
@@ -679,6 +764,10 @@ def trait_front(img, param, scale=1, debug=False, out_img=False):
     trait_dict["flower_diameter_scaled"] = flower_diam_scale
     trait_dict["corola_opening_px"]      = corola_opening_px
     trait_dict["corola_opening_scale"]   = corola_opening_scale
+
+    # Display all detected traits
+    if debug:
+        display_img(img_draw, title="Flower with overlaid traits")
 
     if out_img:
         # return trait dictionary as well as img with drawn traits
