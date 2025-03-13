@@ -14,22 +14,46 @@ import matplotlib.pyplot as plt        # Plot display
 import random as rng                   # For random color drawing
 
 ## Debugging function
+# img_to_rgb: used to display rgb format in matplotlib (opencv used bgr format)
+def img_to_rgb(img):
+    # Convert images to RGB if image has 3 channels
+    if img.shape[-1] == 3:
+        img_rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
+    else:
+        img_rgb = img
+    return(img_rgb)
+        
 # display_img: function to display image from a numpy array
 # (cmap used here to display grayscale picture = "grey")
-def display_img(img, title="", cmap=None, ref_img=(), fig_size=(10, 10), axis="off"):
+def display_img(img, title="", cmap=None, ref_img=(), fig_size=(10, 10), axis="off", save_label=None):
     # If figure size specified, add to setting
     if fig_size:
         plt.figure(figsize=fig_size)
+        
     # If a reference picture is provided, display both picture side by side
     if len(ref_img) != 0:
+        # Convert images to RGB (loaded from opencv, used BGR format)
+        ref_img_rgb = img_to_rgb(ref_img)
         plt.subplot(1, 2, 1)
-        plt.imshow(ref_img, cmap=cmap)
+        plt.imshow(ref_img_rgb, cmap=cmap)
         plt.title("Reference image")
         plt.axis(axis)
         plt.subplot(1, 2, 2)
-    plt.imshow(img, cmap=cmap)
+        
+    # Convert images to RGB (loaded from opencv, used BGR format)
+    img_rgb = img_to_rgb(img)
+
+    # Process main image
+    plt.imshow(img_rgb, cmap=cmap)
     plt.title(title)
     plt.axis(axis)
+    
+    # If save_label defined, save the image with given label name, otherwise, display image
+    if save_label is not None:
+        title_rename = title.replace(" ", "_")
+        plt.savefig(f"{save_label}_{title_rename}.jpg", bbox_inches='tight')
+        
+    # Display image (regardles of saved or not)
     plt.show()
 
 # draw_contour: draw the given contour on the image
@@ -474,7 +498,7 @@ def img_orient(img, axis="x", direction="clockwise"):
     return(img)
 
 # feature_contour: prepare image and extract contour list
-def feature_contour(img, param, debug=False, mth="findContour"):
+def feature_contour(img, param, debug=False, mth="findContour", save_label=None):
     # output used parameters)
     if debug:
         print("Parameter dictionary:")
@@ -483,7 +507,8 @@ def feature_contour(img, param, debug=False, mth="findContour"):
     # prepare image for edge extraction
     img_pre = img_prep(img, param["close_size"], param["blur_size"])
     if debug:
-        display_img(255-img_pre, title="Negative of prepared image before dilation", fig_size=(10, 10), cmap="grey")
+        display_img(255-img_pre, title="Negative of prepared image before dilation",
+                    fig_size=(10, 10), cmap="grey", save_label=save_label)
 
     # if dilation not specified, skip dilation
     if "dilate_size" in param.keys():
@@ -493,9 +518,9 @@ def feature_contour(img, param, debug=False, mth="findContour"):
     contour_list = img_contour(img_pre, mth=mth)
     if debug:
         print(f"Number of initial contour: {len(contour_list)}")
-        display_img(255-img_pre, title="Negative of prepared image", fig_size=(10, 10), cmap="grey")
+        display_img(255-img_pre, title="Negative of prepared image", fig_size=(10, 10), cmap="grey", save_label=save_label)
         img_cont = draw_contour(img, contour_list)
-        display_img(img_cont, title="Image with all contour", fig_size=(10, 10))
+        display_img(img_cont, title="Image with all contour", fig_size=(10, 10), save_label=save_label)
         
     # filter relevant contour
     contour_list = contour_filter(contour_list, param["contour_area_min"], param["contour_area_max"])
@@ -511,12 +536,12 @@ def feature_contour(img, param, debug=False, mth="findContour"):
     if debug:
         print(f"Number of contour kept: {len(contour_list)}")
         img_cont = draw_contour(img, contour_list)
-        display_img(img_cont, title="Image with kept contour", fig_size=(10, 10))
+        display_img(img_cont, title="Image with kept contour", fig_size=(10, 10), save_label=save_label)
 
     return(contour_list)
 
 # feature_extract: return list of clipped images (one per feature)
-def feature_extract(img, param_init, debug=False):
+def feature_extract(img, param_init, debug=False, save_label=None):
     # create a copy of the provided parameter to avoid inplace update
     param = param_init.copy()
     # initialise clipped image as a dictionary
@@ -534,10 +559,13 @@ def feature_extract(img, param_init, debug=False):
     param_scale(img, param)
 
     # prepare image and extract contour
-    contour_list = feature_contour(img, param, debug)
+    contour_list = feature_contour(img, param, debug, save_label=save_label)
     
     # check which contour match which points
     pt_bbox_list = contour_include(contour_list, param["feature_list"])
+
+    # Copy image and use to display all bounding box
+    img_bbox_all = img.copy()
     
     # for each point, select the bonding box with biggest area and apply clipping
     for (pt_index, pt_bbox) in enumerate(pt_bbox_list):
@@ -551,21 +579,30 @@ def feature_extract(img, param_init, debug=False):
                 print(f"Number of bounding box matching point {pt_index}: {len(pt_bbox)}")
                 print(f"List of bounding box matching point {pt_index}: {pt_bbox}")
                 print(f"Selected bounding box: {pt_bbox[bbox_index]}")
-                img_bbox = draw_contour(img, pt_bbox, bbox=True, line_thick=10)
-                display_img(img_bbox, title=f"Bounding box matching point {pt_index}", fig_size=(10, 10))
+                img_bbox = draw_contour(img, pt_bbox, bbox=True, line_thick=20)
+                # add coordinate of matching point to image
+                draw_contour(img_bbox, [(param["feature_list"][pt_index], (5,5), 0)], bbox=True, img_copy=False, line_thick=50)
+                # display image
+                display_img(img_bbox, title=f"Bounding box matching point {pt_index}", fig_size=(10, 10), save_label=save_label)
+                # draw bounding box to image with all bounding box
+                draw_contour(img_bbox_all, pt_bbox, bbox=True, line_thick=20, img_copy=False)
+                draw_contour(img_bbox_all, [(param["feature_list"][pt_index], (5,5), 0)], bbox=True, img_copy=False, line_thick=50)
+                
             # clip the image based on the identified bounding box
             img_extract = img_clip(img, pt_bbox[bbox_index])
             # rotate the image if needed
             if "orient_out" in param:
                 img_extract = img_orient(img_extract, param["orient_out"][pt_index])
             img_clip_dict[param["feature_label"][pt_index]] = img_extract
+
+    # Display all bounding box in one image
+    if debug:
+        display_img(img_bbox_all, title=f"Bounding box of all matching point", fig_size=(10, 10), save_label=save_label)
+    
     return(img_clip_dict)
 
 # trait_area: extract frontal area from contour
 def trait_area(contour_list, center, scale=1, img_draw=None, over_contour=False, area_perim_ratio=None):
-
-    print("Trait area function")
-    
     # order each contour based on the polar coordinate of its middle points and check contour orientation
     contour_angle  = []
     contour_orient = []
@@ -651,7 +688,7 @@ def trait_diameter(contour_out, center=None, scale=1, img_draw=None):
     # return computed flower diameter
     return(diam_px, diam_scale)
 
-def trait_corola(img, center, param, scale=1, debug=False, img_draw=None):
+def trait_corola(img, center, param, scale=1, debug=False, img_draw=None, save_label=None):
     # for corola openning, rerun contour extraction with a different parameter
     # (as dictionary are mutable objects, they need to be copied, otherwise, still point to the original)
     param_corola = param.copy()
@@ -659,7 +696,7 @@ def trait_corola(img, center, param, scale=1, debug=False, img_draw=None):
     param_corola["contour_area_max"] = param_corola["corola_area_max"]
 
     # extract contour with updated parameter
-    contour_list = feature_contour(img, param_corola, debug=debug)
+    contour_list = feature_contour(img, param_corola, debug=debug, save_label=save_label)
     # select bounding box which contain the specified center
     # (in this case, only one contour is included)
     bbox_corola = contour_include(contour_list, [center])[0]
@@ -683,7 +720,7 @@ def trait_corola(img, center, param, scale=1, debug=False, img_draw=None):
     return(corola_px, corola_scale)
 
 # trait_front: traits extraction for front picture of flower
-def trait_front(img, param_init, scale=1, debug=False, out_img=False):
+def trait_front(img, param_init, scale=1, debug=False, out_img=False, save_label=None):
     # create a copy of the provided parameter to avoid inplace update
     param = param_init.copy()
 
@@ -700,7 +737,7 @@ def trait_front(img, param_init, scale=1, debug=False, out_img=False):
     # scale parameters (after image orientation for correct image shape)
     param_scale(img, param)
     # prepare image and extract contour
-    contour_list = feature_contour(img, param, debug, mth=mth)
+    contour_list = feature_contour(img, param, debug, mth=mth, save_label=save_label)
     # extract outer contour from contour list
     (contour_out, convex_hull) = contour_outer(contour_list)
 
@@ -738,7 +775,7 @@ def trait_front(img, param_init, scale=1, debug=False, out_img=False):
         contour_mask = img_contour(img_mask)
     
         if debug:
-            display_img(img_mask, title="Thresholded image", cmap="grey")
+            display_img(img_mask, title="Thresholded image", cmap="grey", save_label=save_label)
     
         # select biggest contour from contour_mask and filter contour outside of the mask
         mask_index = contour_selector(contour_mask)
@@ -749,11 +786,11 @@ def trait_front(img, param_init, scale=1, debug=False, out_img=False):
             print(f"Number of masked contour matching threshold: {len(contour_mask)}")
             # display extracted mask and contour
             img_draw = draw_contour(img, contour_mask)
-            display_img(img_draw, title="Image with mask")
+            display_img(img_draw, title="Image with mask", save_label=save_label)
             
     if debug:
         img_draw = draw_contour(img, contour_out)
-        display_img(img_draw, title="Image with thinned outer contours")
+        display_img(img_draw, title="Image with thinned outer contours", save_label=save_label)
 
     print("Calling trait area function")
 
@@ -770,7 +807,10 @@ def trait_front(img, param_init, scale=1, debug=False, out_img=False):
     (flower_diam_px, flower_diam_scale) = trait_diameter(contour_out, center, scale=scale, img_draw=img_draw)
 
     # measure the corola opening
-    (corola_opening_px, corola_opening_scale) = trait_corola(img, center, param, scale, debug, img_draw)
+    # update save label for corolla (to avoid overwriting previous image)
+    if save_label is not None:
+        save_label_cor = f"{save_label}_corolla"
+    (corola_opening_px, corola_opening_scale) = trait_corola(img, center, param, scale, debug, img_draw, save_label=save_label_cor)
 
     # save all traits to trait dictionary
     trait_dict["frontal_area_px"]        = area_px
@@ -782,7 +822,7 @@ def trait_front(img, param_init, scale=1, debug=False, out_img=False):
 
     # Display all detected traits
     if debug:
-        display_img(img_draw, title="Flower with overlaid traits")
+        display_img(img_draw, title="Flower with overlaid traits", save_label=save_label)
 
     if out_img:
         # return trait dictionary as well as img with drawn traits
