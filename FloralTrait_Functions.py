@@ -448,10 +448,10 @@ def img_contour(img, mth="findContour", contour_type="all"):
         for index in range(1, cpnt_nb):
             contour_cpnt = np.argwhere(cpnt_list==index)
             # reorder point to maintain contacts
-            contour_cpnt = component_reorder(contour_cpnt)
+            #contour_cpnt = component_reorder(contour_cpnt)
             # reshape to be consistent with finContour output
             contour_cpnt = np.expand_dims(contour_cpnt[:,[1, 0]], axis=1)
-            #contour_cpnt = contour_cpnt.reshape((-1, 1, 2))
+            contour_cpnt = contour_cpnt.reshape((-1, 1, 2))
             contour.append(contour_cpnt)
 
     # output extracted contour list
@@ -563,6 +563,9 @@ def feature_extract(img, param_init, debug=False):
 
 # trait_area: extract frontal area from contour
 def trait_area(contour_list, center, scale=1, img_draw=None, over_contour=False, area_perim_ratio=None):
+
+    print("Trait area function")
+    
     # order each contour based on the polar coordinate of its middle points and check contour orientation
     contour_angle  = []
     contour_orient = []
@@ -683,13 +686,21 @@ def trait_corola(img, center, param, scale=1, debug=False, img_draw=None):
 def trait_front(img, param_init, scale=1, debug=False, out_img=False):
     # create a copy of the provided parameter to avoid inplace update
     param = param_init.copy()
+
+    # if connected component specified, use alternative method for contour detection
+    if param.get("connected_component", False):
+        mth="connectedComponents"
+        thining=False
+    else:
+        mth="findContour"
+        thining=True
     
     # define trait dictionary where all traits will be saved
     trait_dict = {}
     # scale parameters (after image orientation for correct image shape)
     param_scale(img, param)
     # prepare image and extract contour
-    contour_list = feature_contour(img, param, debug)
+    contour_list = feature_contour(img, param, debug, mth=mth)
     # extract outer contour from contour list
     (contour_out, convex_hull) = contour_outer(contour_list)
 
@@ -700,15 +711,16 @@ def trait_front(img, param_init, scale=1, debug=False, out_img=False):
     #    contour_out.append(contour_thin(contour))
     
     # alt: for each contour, check if thin contour (by computing contour area), if thin, apply thinning
-    contour_process = contour_out
-    contour_out = []
-    for contour in contour_process:
-        contour_area = cv2.contourArea(contour)
-        # compare contour area to min bouding box area
-        if contour_area < param["contour_area_min"] / 10:
-            contour_out.append(contour_thin(contour))
-        else:
-            contour_out.append(contour)
+    if thining:
+        contour_process = contour_out
+        contour_out = []
+        for contour in contour_process:
+            contour_area = cv2.contourArea(contour)
+            # compare contour area to min bouding box area
+            if contour_area < param["contour_area_min"] / 10:
+                contour_out.append(contour_thin(contour))
+            else:
+                contour_out.append(contour)
 
     # computer center of rotation from convex hull
     hull_mmts = cv2.moments(convex_hull)
@@ -743,10 +755,13 @@ def trait_front(img, param_init, scale=1, debug=False, out_img=False):
         img_draw = draw_contour(img, contour_out)
         display_img(img_draw, title="Image with thinned outer contours")
 
+    print("Calling trait area function")
+
     # compute image area
     img_draw = img.copy()
     (area_px, area_scale) = trait_area(contour_out, center, scale=scale, img_draw=img_draw,
-                                       area_perim_ratio=param.get("area_perimeter_ratio", None))
+                                       area_perim_ratio=param.get("area_perimeter_ratio", None),
+                                       over_contour=param.get("over_contour", None))
     
     # plot mask cog in drawn image
     draw_contour(img_draw, [(center, (2,2), 0)], bbox=True, img_copy=False)
