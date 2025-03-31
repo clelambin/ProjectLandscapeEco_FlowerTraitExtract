@@ -810,6 +810,8 @@ def trait_front(img, param_init, scale=1, debug=False, out_img=False, save_label
     # update save label for corolla (to avoid overwriting previous image)
     if save_label is not None:
         save_label_cor = f"{save_label}_corolla"
+    else:
+        save_label_cor = None
     (corola_opening_px, corola_opening_scale) = trait_corola(img, center, param, scale, debug, img_draw, save_label=save_label_cor)
 
     # save all traits to trait dictionary
